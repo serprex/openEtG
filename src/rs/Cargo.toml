@@ -11,7 +11,7 @@ repository = "https://github.com/serprex/openEtG"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-fxhash = "0.2"
+rustc-hash = "2.1.4"
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }

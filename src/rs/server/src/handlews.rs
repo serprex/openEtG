@@ -12,7 +12,7 @@ use bb8_postgres::tokio_postgres::{
 	types::{Json, ToSql},
 };
 use futures::{SinkExt, StreamExt, TryFutureExt};
-use fxhash::{FxHashMap, FxHasher64};
+use rustc_hash::{FxHashMap, FxHasher};
 use hyper_tungstenite::tungstenite::Message;
 use rand::distr::{Distribution, Uniform};
 use rand::{Rng, RngExt};
@@ -258,7 +258,7 @@ fn leagueid(flags: &HashSet<String>) -> i64 {
 	} else {
 		let mut flagvec = flags.iter().map(String::as_str).collect::<Vec<_>>();
 		flagvec.sort_unstable();
-		let mut hasher: FxHasher64 = Default::default();
+		let mut hasher: FxHasher = Default::default();
 		flagvec.hash(&mut hasher);
 		hasher.finish() as i64
 	}

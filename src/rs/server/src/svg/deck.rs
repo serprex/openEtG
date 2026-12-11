@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use etg::card;
 

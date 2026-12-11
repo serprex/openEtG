@@ -14,7 +14,7 @@ use core::fmt::{self, Display, Write};
 use core::hash::{Hash, Hasher};
 use core::iter::once;
 
-use fxhash::FxHasher64;
+use rustc_hash::FxHasher;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -55,7 +55,7 @@ pub struct ThingData {
 }
 
 impl ThingData {
-	fn hash(&self, hasher: &mut FxHasher64) {
+	fn hash(&self, hasher: &mut FxHasher) {
 		self.flag.0.hash(hasher);
 		for &(k, v) in self.status.iter() {
 			if v != 0 {
@@ -741,7 +741,7 @@ impl Game {
 	}
 
 	pub fn hash(&self) -> u32 {
-		let mut hasher: FxHasher64 = Default::default();
+		let mut hasher: FxHasher = Default::default();
 		self.phase.hash(&mut hasher);
 		self.turn.hash(&mut hasher);
 		self.winner.hash(&mut hasher);
