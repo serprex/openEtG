@@ -61,5 +61,5 @@ openEtG is an open source fork of the Flash ccg [Elements the Game](http://eleme
 1. [nodejs](https://nodejs.org)
 1. [postgresql](https://www.postgresql.org/)
 1. [rustup](https://rustup.rs)
-1. [wasm-bindgen-cli](https://rustwasm.github.io/wasm-bindgen/reference/cli.html)
+1. [wasm-bindgen-cli](https://wasm-bindgen.github.io/wasm-bindgen/reference/cli.html)
 1. [cwebp](https://developers.google.com/speed/webp/docs/cwebp)
