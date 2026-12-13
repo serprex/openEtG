@@ -71,16 +71,12 @@ pub async fn compress_and_cache(
 	path: String,
 	resp: PlainResponse,
 ) -> CachedResponse {
-	use std::io::Write;
 	match match encoding {
 		Encoding::br => {
-			let mut brwriter =
-				brotli::CompressorWriter::new(Vec::with_capacity(resp.content.len()), 4096, 9, 18);
-			if brwriter.write_all(&resp.content).is_ok() {
-				Ok(brwriter.into_inner())
-			} else {
-				Err(resp.content)
-			}
+			mbrotli::Compressor::new(mbrotli::EncoderConfig::new().with_quality(mbrotli::Quality::Q9))
+				.ok()
+				.and_then(|mut encoder| encoder.compress(&resp.content).ok())
+				.ok_or(resp.content)
 		}
 		Encoding::identity => Ok(resp.content),
 	} {
@@ -217,10 +213,7 @@ async fn handle_get_core(
 			newpath.push('?');
 			newpath.push_str(query);
 		}
-		return response::Builder::new()
-			.status(301)
-			.header(header::LOCATION, newpath)
-			.body(Bytes::new());
+		return response::Builder::new().status(301).header(header::LOCATION, newpath).body(Bytes::new());
 	}
 	let accept = if path.ends_with(".webp") || path.ends_with(".opus") {
 		Encoding::identity

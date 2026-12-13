@@ -12,10 +12,10 @@ use bb8_postgres::tokio_postgres::{
 	types::{Json, ToSql},
 };
 use futures::{SinkExt, StreamExt, TryFutureExt};
-use rustc_hash::{FxHashMap, FxHasher};
 use hyper_tungstenite::tungstenite::Message;
 use rand::distr::{Distribution, Uniform};
 use rand::{Rng, RngExt};
+use rustc_hash::{FxHashMap, FxHasher};
 use serde_json::Value;
 use tokio::join;
 use tokio::sync::{Mutex, MutexGuard, RwLock, mpsc};
