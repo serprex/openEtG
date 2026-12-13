@@ -8,6 +8,7 @@ use bb8_postgres::tokio_postgres::{
 	Client, GenericClient,
 	types::{FromSql, Json, ToSql},
 };
+use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
 
@@ -189,8 +190,48 @@ impl UserObject {
 
 pub type User = Arc<Mutex<UserObject>>;
 
+type UserRows = (i64, Vec<(i32, String, Json<serde_json::Value>)>);
+
+async fn snapshot(user: &User) -> UserRows {
+	let user = user.lock().await;
+	let mut rows = Vec::with_capacity(user.data.len() + user.legacy.len());
+	for (name, data) in user.data.iter() {
+		if let Ok(data) = serde_json::to_value(data) {
+			rows.push((1, name.clone(), Json(data)));
+		}
+	}
+	for (name, data) in user.legacy.iter() {
+		if let Ok(data) = serde_json::to_value(data) {
+			rows.push((2, name.clone(), Json(data)));
+		}
+	}
+	(user.id, rows)
+}
+
+async fn save_users(client: &Client, users: &[User]) -> bool {
+	let Ok(stmt) = client
+		.prepare("update user_data set data = $4 where user_id = $1 and type_id = $2 and name = $3")
+		.await
+	else {
+		return false;
+	};
+	let mut snapshots = Vec::with_capacity(users.len());
+	for user in users {
+		snapshots.push(snapshot(user).await);
+	}
+	let stmt = &stmt;
+	join_all(snapshots.iter().flat_map(|(id, rows)| {
+		rows.iter().map(move |(type_id, name, data)| {
+			client.execute_raw(stmt, [id as &(dyn ToSql + Sync), type_id, name, data])
+		})
+	}))
+	.await
+	.iter()
+	.all(Result::is_ok)
+}
+
 #[derive(Default)]
-pub struct Users(HashMap<String, (AtomicBool, AtomicUsize, User)>);
+pub struct Users(HashMap<String, (AtomicBool, AtomicUsize, User)>, u64);
 
 impl Users {
 	pub async fn load_data<GC>(
@@ -236,91 +277,101 @@ impl Users {
 	where
 		GC: GenericClient,
 	{
-		let ruserslock = users.read().await;
-		let Users(ref rusers) = *ruserslock;
-		if let Some((gc, usersockid, u)) = rusers.get(name) {
-			let user = u.lock().await;
-			return if verify_slices_are_equal(user.auth.as_bytes(), auth.as_bytes()) == Ok(()) {
-				gc.store(false, Ordering::Release);
-				usersockid.store(sockid.get(), Ordering::Release);
-				Some((Arc::clone(u), user.id))
-			} else {
-				None
+		loop {
+			let (cached, generation) = {
+				let rusers = users.read().await;
+				(rusers.0.get(name).map(|(_, _, u)| u.clone()), rusers.1)
 			};
-		}
-		drop(ruserslock);
-
-		// split up loading user data to reduce processing time of spamming failed logins
-		if let Ok(row) =
-			client.query_one("select id, auth, salt, iter, algo from users where name = $1", &[&name]).await
-		{
-			let userauth = row.get::<usize, &str>(1);
-			if verify_slices_are_equal(userauth.as_bytes(), auth.as_bytes()) == Ok(()) {
-				let userid = row.get::<usize, i64>(0);
-				let mut wuserslock = users.write().await;
-				let Users(ref mut wusers) = *wuserslock;
-				if let Some((data, legacy)) = Users::load_data(client, userid).await {
-					let userarc = Arc::new(Mutex::new(UserObject {
-						name: String::from(name),
-						id: row.get::<usize, i64>(0),
-						auth: row.get::<usize, String>(1),
-						salt: row.get::<usize, Vec<u8>>(2),
-						iter: row.get::<usize, i32>(3) as u32,
-						algo: row.get::<usize, HashAlgo>(4),
-						data,
-						legacy,
-					}));
-					wusers.insert(
-						String::from(name),
-						(AtomicBool::new(false), AtomicUsize::new(sockid.get()), userarc.clone()),
-					);
-					Some((userarc, userid))
-				} else {
-					None
+			if let Some(u) = cached {
+				let userid = {
+					let user = u.lock().await;
+					if verify_slices_are_equal(user.auth.as_bytes(), auth.as_bytes()) != Ok(()) {
+						return None;
+					}
+					user.id
+				};
+				if let Some((gc, usersockid, cur)) = users.read().await.0.get(name)
+					&& Arc::ptr_eq(cur, &u)
+				{
+					gc.store(false, Ordering::Release);
+					usersockid.store(sockid.get(), Ordering::Release);
+					return Some((u, userid));
 				}
-			} else {
-				None
+				continue;
 			}
-		} else {
-			None
+
+			// split up loading user data to reduce processing time of spamming failed logins
+			let row = client
+				.query_one("select id, auth, salt, iter, algo from users where name = $1", &[&name])
+				.await
+				.ok()?;
+			let userauth = row.get::<usize, &str>(1);
+			if verify_slices_are_equal(userauth.as_bytes(), auth.as_bytes()) != Ok(()) {
+				return None;
+			}
+			let userid = row.get::<usize, i64>(0);
+			let (data, legacy) = Users::load_data(client, userid).await?;
+			let mut wusers = users.write().await;
+			if wusers.1 != generation || wusers.0.contains_key(name) {
+				continue;
+			}
+			let userarc = Arc::new(Mutex::new(UserObject {
+				name: String::from(name),
+				id: userid,
+				auth: row.get::<usize, String>(1),
+				salt: row.get::<usize, Vec<u8>>(2),
+				iter: row.get::<usize, i32>(3) as u32,
+				algo: row.get::<usize, HashAlgo>(4),
+				data,
+				legacy,
+			}));
+			wusers.insert(String::from(name), sockid.get(), userarc.clone());
+			return Some((userarc, userid));
 		}
 	}
 
-	pub async fn load<GC>(&mut self, client: &GC, name: &str) -> Option<User>
+	pub async fn load<GC>(users: &RwLock<Users>, client: &GC, name: &str) -> Option<User>
 	where
 		GC: GenericClient,
 	{
-		if let Some((gc, _, user)) = self.0.get(name) {
-			gc.store(false, Ordering::Release);
-			Some(user.clone())
-		} else if let Some(row) = client
-			.query_opt(
-				"select u.id, u.auth, u.salt, u.iter, u.algo from users u where u.name = $1",
-				&[&name],
-			)
-			.await
-			.expect("Connection failed while loading user")
-		{
+		loop {
+			let generation = {
+				let rusers = users.read().await;
+				if let Some((gc, _, user)) = rusers.0.get(name) {
+					gc.store(false, Ordering::Release);
+					return Some(user.clone());
+				}
+				rusers.1
+			};
+			let row = client
+				.query_opt(
+					"select u.id, u.auth, u.salt, u.iter, u.algo from users u where u.name = $1",
+					&[&name],
+				)
+				.await
+				.expect("Connection failed while loading user")?;
 			let userid = row.get::<usize, i64>(0);
-			if let Some((data, legacy)) = Users::load_data(client, userid).await {
-				let namestr = name.to_string();
-				let userarc = Arc::new(Mutex::new(UserObject {
-					name: namestr.clone(),
-					id: userid,
-					auth: row.get::<usize, String>(1),
-					salt: row.get::<usize, Vec<u8>>(2),
-					iter: row.get::<usize, i32>(3) as u32,
-					algo: row.get::<usize, HashAlgo>(4),
-					data,
-					legacy,
-				}));
-				self.insert(namestr, 0, userarc.clone());
-				Some(userarc)
-			} else {
-				None
+			let (data, legacy) = Users::load_data(client, userid).await?;
+			let mut wusers = users.write().await;
+			if let Some((gc, _, user)) = wusers.0.get(name) {
+				gc.store(false, Ordering::Release);
+				return Some(user.clone());
 			}
-		} else {
-			None
+			if wusers.1 != generation {
+				continue;
+			}
+			let userarc = Arc::new(Mutex::new(UserObject {
+				name: String::from(name),
+				id: userid,
+				auth: row.get::<usize, String>(1),
+				salt: row.get::<usize, Vec<u8>>(2),
+				iter: row.get::<usize, i32>(3) as u32,
+				algo: row.get::<usize, HashAlgo>(4),
+				data,
+				legacy,
+			}));
+			wusers.insert(String::from(name), 0, userarc.clone());
+			return Some(userarc);
 		}
 	}
 
@@ -340,7 +391,7 @@ impl Users {
 		});
 	}
 
-	pub fn set_sockid(&mut self, name: &str, sockid: usize) {
+	pub fn set_sockid(&self, name: &str, sockid: usize) {
 		if let Some((_, usersockid, _)) = self.0.get(name) {
 			usersockid.store(sockid, Ordering::Release);
 		}
@@ -350,74 +401,53 @@ impl Users {
 		self.0.insert(name, (AtomicBool::new(false), AtomicUsize::new(sockid), user));
 	}
 
+	pub fn get_or_insert(&mut self, name: String, sockid: usize, user: User) -> User {
+		self.0
+			.entry(name)
+			.or_insert_with(|| (AtomicBool::new(false), AtomicUsize::new(sockid), user))
+			.2
+			.clone()
+	}
+
 	pub fn remove(&mut self, name: &str) {
-		self.0.remove(name);
+		if self.0.remove(name).is_some() {
+			self.1 += 1;
+		}
 	}
 
 	pub async fn evict(&mut self, client: &Client, name: &str) {
 		if let Some((_, _, user)) = self.0.remove(name) {
-			let user = user.lock().await;
-			for (name, data) in user.data.iter() {
-				client
-					.execute(
-						"update user_data set data = $3 where user_id = $1 and type_id = 1 and name = $2",
-						&[&user.id, name, &Json(data)],
-					)
-					.await
-					.ok();
-			}
-			for (name, data) in user.legacy.iter() {
-				client
-					.execute(
-						"update user_data set data = $3 where user_id = $1 and type_id = 2 and name = $2",
-						&[&user.id, name, &Json(data)],
-					)
-					.await
-					.ok();
-			}
+			self.1 += 1;
+			save_users(client, &[user]).await;
 		}
 	}
 
-	pub async fn saveall(&self, client: &Client) -> bool {
-		for &(_, _, ref user) in self.0.values() {
-			let user = user.lock().await;
-			for (name, data) in user.data.iter() {
-				if !client
-					.execute(
-						"update user_data set data = $3 where user_id = $1 and type_id = 1 and name = $2",
-						&[&user.id, name, &Json(data)],
-					)
-					.await
-					.is_ok()
-				{
-					return false;
-				}
-			}
-			for (name, data) in user.legacy.iter() {
-				if !client
-					.execute(
-						"update user_data set data = $3 where user_id = $1 and type_id = 2 and name = $2",
-						&[&user.id, name, &Json(data)],
-					)
-					.await
-					.is_ok()
-				{
-					return false;
-				}
-			}
-		}
-		true
+	pub async fn saveall(users: &RwLock<Users>, client: &Client) -> bool {
+		let all = users.read().await.0.values().map(|(_, _, user)| user.clone()).collect::<Vec<_>>();
+		save_users(client, &all).await
 	}
 
-	pub async fn store(&mut self, client: &Client, socks: &AsyncSocks) {
-		if self.saveall(client).await {
-			let rsocks = socks.read().await;
-			self.0.retain(|_, (gc, sockid, _)| {
-				NonZeroUsize::new(sockid.load(Ordering::Acquire))
-					.map(|id| rsocks.contains_key(&id))
-					.unwrap_or(false)
-					|| gc.swap(false, Ordering::AcqRel)
-			});
+	pub async fn store(users: &RwLock<Users>, client: &Client, socks: &AsyncSocks) {
+		if Users::saveall(users, client).await {
+			let mut wusers = users.write().await;
+			let mut evicted = Vec::new();
+			{
+				let rsocks = socks.read().await;
+				wusers.0.retain(|_, (gc, sockid, user)| {
+					let keep = NonZeroUsize::new(sockid.load(Ordering::Acquire))
+						.map(|id| rsocks.contains_key(&id))
+						.unwrap_or(false)
+						|| gc.swap(false, Ordering::AcqRel);
+					if !keep {
+						evicted.push(user.clone());
+					}
+					keep
+				});
+			}
+			if !evicted.is_empty() {
+				wusers.1 += 1;
+				save_users(client, &evicted).await;
+			}
 		}
 	}
 }

@@ -34,6 +34,7 @@ use bb8_postgres::{PostgresConnectionManager, bb8::Pool, tokio_postgres};
 
 use crate::handleget::AsyncCache;
 use crate::handlews::{AsyncSocks, AsyncUsers};
+use crate::users::Users;
 
 pub type PgPool = Pool<PostgresConnectionManager<tokio_postgres::NoTls>>;
 pub type WsStream = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
@@ -146,6 +147,8 @@ async fn main() {
 		(
 			listen,
 			Pool::builder()
+				.max_size(48)
+				.test_on_check_out(false)
 				.build(PostgresConnectionManager::new(pg, tokio_postgres::NoTls))
 				.await
 				.expect("Failed to create connection pool"),
@@ -187,9 +190,8 @@ async fn main() {
 				}
 				_ = interval293.tick() => {
 					if let Ok(client) = gc.pgpool.get().await {
-						let mut users = gc.users.write().await;
-						let _ = tokio::join!(users
-							.store(&client, &gc.socks),
+						let _ = tokio::join!(
+							Users::store(&gc.users, &client, &gc.socks),
 							client.execute("delete from trade_request where expire_at < now()", &[]),
 							client.execute(
 								"with expiredids (id) as (select id from games where expire_at < now()) \
@@ -227,7 +229,7 @@ async fn main() {
 	drop(closetx);
 	println!("Shutting down");
 	if let Ok(client) = server.pgpool.get().await {
-		if !server.users.read().await.saveall(&client).await {
+		if !Users::saveall(&server.users, &client).await {
 			println!("Error while saving users");
 		}
 	} else {

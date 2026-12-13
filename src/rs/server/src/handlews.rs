@@ -317,8 +317,7 @@ pub async fn handle_ws(
 						}
 						AuthMessage::modresetpass { m } => {
 							if u == "serprex" {
-								let mut wusers = users.write().await;
-								if let Some(user) = wusers.load(&*client, &m).await {
+								if let Some(user) = Users::load(users, &*client, &m).await {
 									user.lock().await.auth.clear();
 								}
 							}
@@ -578,9 +577,8 @@ pub async fn handle_ws(
 							}
 						}
 						AuthMessage::modarena { aname, won, lv } => {
-							let mut wusers = users.write().await;
 							if let Some(auserid) =
-								if let Some(other) = wusers.load(&*client, &aname).await {
+								if let Some(other) = Users::load(users, &*client, &aname).await {
 									let mut other = other.lock().await;
 									if let Some(otherdata) = other.data.get_mut("") {
 										otherdata.gold += if won { 15 } else { 5 };
@@ -662,7 +660,7 @@ pub async fn handle_ws(
 						}
 						AuthMessage::setgold { t, g } => {
 							if role_check(UserRole::Codesmith, &tx, &client, userid).await {
-								if let Some(tgt) = users.write().await.load(&*client, &t).await {
+								if let Some(tgt) = Users::load(users, &*client, &t).await {
 									let mut tgt = tgt.lock().await;
 									if let Some(tgtdata) = tgt.data.get_mut("") {
 										sendmsg(
@@ -682,7 +680,7 @@ pub async fn handle_ws(
 						}
 						AuthMessage::addpool { t, pool, bound } => {
 							if role_check(UserRole::Codesmith, &tx, &client, userid).await {
-								if let Some(tgt) = users.write().await.load(&*client, &t).await {
+								if let Some(tgt) = Users::load(users, &*client, &t).await {
 									let mut tgt = tgt.lock().await;
 									if let Some(tgtdata) = tgt.data.get_mut("") {
 										let curpool = if bound {
@@ -988,8 +986,10 @@ pub async fn handle_ws(
 										}
 									}
 								};
-								if let Some((foesockid, foeuser)) = users.read().await.get(&f) {
-									if let Some(foesock) = socks.read().await.get(&foesockid) {
+								let foe = users.read().await.get(&f);
+								if let Some((foesockid, foeuser)) = foe {
+									let foesock = socks.read().await.get(&foesockid).map(|sock| sock.tx.clone());
+									if let Some(foesock) = foesock {
 											let foeuserid = foeuser.lock().await.id;
 											if let Ok(trx) = client.transaction().await {
 												trx.execute("delete from match_request mr1 where user_id = $1 and accepted", &[&userid]).await.ok();
@@ -1022,7 +1022,7 @@ pub async fn handle_ws(
 																}) {
 																	let pvpgive = Message::text(pvpgive);
 																	tx.send(pvpgive.clone()).ok();
-																	foesock.tx.send(pvpgive).ok();
+																	foesock.send(pvpgive).ok();
 																}
 															}
 														}
@@ -1053,7 +1053,7 @@ pub async fn handle_ws(
 																"insert into match_request (game_id, user_id, accepted) values ($1,$2,true),($1,$3,false)",
 																&[&gameid, &userid, &foeuserid]).await.is_ok() && trx.commit().await.is_ok()
 															{
-																sendmsg(&foesock.tx, &WsResponse::challenge {
+																sendmsg(&foesock, &WsResponse::challenge {
 																	f: &u,
 																	set: &set,
 																	deckcheck,
@@ -1089,9 +1089,8 @@ pub async fn handle_ws(
 							}
 							let mut lobbyusers = Vec::with_capacity(names.len());
 							{
-								let mut wusers = users.write().await;
 								for name in names.iter() {
-									let Some(nuser) = wusers.load(&*client, name).await else {
+									let Some(nuser) = Users::load(users, &*client, name).await else {
 										sendmsg(&tx, &WsResponse::chat {
 											mode: 1,
 											msg: &format!("Unknown user {}", name),
@@ -1372,14 +1371,16 @@ pub async fn handle_ws(
 						}
 						AuthMessage::canceltrade { f } => {
 							if u != f {
-								if let Some((foesockid, foeuser)) = users.read().await.get(&f) {
-									if let Some(foesock) = socks.read().await.get(&foesockid) {
+								let foe = users.read().await.get(&f);
+								if let Some((foesockid, foeuser)) = foe {
+									let foesock = socks.read().await.get(&foesockid).map(|sock| sock.tx.clone());
+									if let Some(foesock) = foesock {
 											sendmsg(
-												&foesock.tx,
+												&foesock,
 												&WsResponse::tradecanceled { u: &u },
 											);
 											sendmsg(
-												&foesock.tx,
+												&foesock,
 												&WsResponse::chatu {
 													u: &u,
 													mode: 1,
@@ -1396,7 +1397,8 @@ pub async fn handle_ws(
 						}
 						AuthMessage::reloadtrade { f } => {
 							if u != f {
-								if let Some((_, foeuser)) = users.read().await.get(&f) {
+								let foe = users.read().await.get(&f);
+								if let Some((_, foeuser)) = foe {
 									let foeuserid = foeuser.lock().await.id;
 									if let Ok(trade) = client.query_one(
 										"select alt, cards, g from trade_request where user_id = $2 and for_user_id = $1", &[&userid, &foeuserid]).await {
@@ -1420,8 +1422,10 @@ pub async fn handle_ws(
 							g,
 						} => {
 							if u != f {
-								if let Some((foesockid, foeuser)) = users.read().await.get(&f) {
-									if let Some(foesock) = socks.read().await.get(&foesockid) {
+								let foe = users.read().await.get(&f);
+								if let Some((foesockid, foeuser)) = foe {
+									let foesock = socks.read().await.get(&foesockid).map(|sock| sock.tx.clone());
+									if let Some(foesock) = foesock {
 										let (mut user, mut foeuser) =
 											ordered_lock(&user, &foeuser).await;
 										let foeid = foeuser.id;
@@ -1447,10 +1451,10 @@ pub async fn handle_ws(
 														mode: 1,
 														msg: &err,
 													});
-													sendmsg(&foesock.tx, &WsResponse::tradecanceled {
+													sendmsg(&foesock, &WsResponse::tradecanceled {
 														u: &u,
 													});
-													sendmsg(&foesock.tx, &WsResponse::chat {
+													sendmsg(&foesock, &WsResponse::chat {
 														mode: 1,
 														msg: &err,
 													});
@@ -1486,10 +1490,10 @@ pub async fn handle_ws(
 																	mode: 1,
 																	msg: err,
 																});
-																sendmsg(&foesock.tx, &WsResponse::tradecanceled {
+																sendmsg(&foesock, &WsResponse::tradecanceled {
 																	u: &u,
 																});
-																sendmsg(&foesock.tx, &WsResponse::chat {
+																sendmsg(&foesock, &WsResponse::chat {
 																	mode: 1,
 																	msg: err,
 																});
@@ -1500,7 +1504,7 @@ pub async fn handle_ws(
 																	newcards: forcardsref,
 																	g: p1gdelta,
 																});
-																sendmsg(&foesock.tx, &WsResponse::tradedone {
+																sendmsg(&foesock, &WsResponse::tradedone {
 																	alt: foraltref,
 																	oldcards: forcardsref,
 																	newcards: &cards,
@@ -1542,7 +1546,7 @@ pub async fn handle_ws(
 													on conflict (user_id, for_user_id) do update set user_id = $1, for_user_id = $2, alt = $3, cards = $4, g = $5, foralt = $6, forcards = $7, forg = $8, expire_at = now() + interval '1 hour'",
 													params).await.is_ok() && trx.commit().await.is_ok() {
 												let flags = user.data.get(&uname).map(|data| &data.flags);
-												sendmsg(&foesock.tx, &WsResponse::offertrade {
+												sendmsg(&foesock, &WsResponse::offertrade {
 													f: &u,
 													a: &uname,
 													c: &cards,
@@ -2014,11 +2018,9 @@ pub async fn handle_ws(
 											},
 										);
 										drop(user);
-										let mut wusers = users.write().await;
-										let rsocks = socks.read().await;
 										for sell in sells {
 											{
-												if let Some(seller) = wusers.load(&trx, &sell.u).await {
+												if let Some(seller) = Users::load(users, &trx, &sell.u).await {
 													let mut seller = seller.lock().await;
 													if let Some(sellerdata) = seller.data.get_mut("") {
 													if sell.p > 0 {
@@ -2043,13 +2045,16 @@ pub async fn handle_ws(
 													}
 												}
 											}
-											if let Some(selltx) = if sell.u == u {
+											let selltx = if sell.u == u {
 												Some(tx.clone())
 											} else {
-												wusers.get_sockid(&sell.u)
-													.and_then(|sockid| rsocks.get(&sockid))
-													.map(|sock| sock.tx.clone())
-											} {
+												let sellsockid = users.read().await.get_sockid(&sell.u);
+												match sellsockid {
+													Some(sockid) => socks.read().await.get(&sockid).map(|sock| sock.tx.clone()),
+													None => None,
+												}
+											};
+											if let Some(selltx) = selltx {
 												if let Some(card) =
 													etg::card::OpenSet.try_get(sell.code)
 												{
@@ -2508,8 +2513,7 @@ pub async fn handle_ws(
 							},
 						);
 					} else {
-						let mut wusers = users.write().await;
-						let user = if let Some(user) = wusers.load(&*client, &u).await {
+						let user = if let Some(user) = Users::load(users, &*client, &u).await {
 							user
 						} else {
 							let user = Arc::new(Mutex::new(UserObject {
@@ -2522,8 +2526,7 @@ pub async fn handle_ws(
 								data: Default::default(),
 								legacy: Default::default(),
 							}));
-							wusers.insert(u.clone(), sockid.get(), user.clone());
-							user
+							users.write().await.get_or_insert(u.clone(), sockid.get(), user)
 						};
 						let mut user = user.lock().await;
 						let password = p.as_ref();
@@ -2532,17 +2535,29 @@ pub async fn handle_ws(
 						if if let Some(authstr) = auth {
 							authstr == &user.auth
 						} else if let Some(psw) = password {
-							let mut keybuf = [0u8; 64];
 							if user.salt.is_empty() {
 								user.initsalt();
 							}
-							pbkdf2::derive(
-								pbkdf2::Algorithm::from(user.algo),
-								unsafe { core::num::NonZeroU32::new_unchecked(user.iter) },
-								&user.salt,
-								psw.as_bytes(),
-								&mut keybuf,
-							);
+							let algo = user.algo;
+							let iter = user.iter;
+							let salt = user.salt.clone();
+							let psw = psw.clone();
+							let Ok(keybuf) = tokio::task::spawn_blocking(move || {
+								let mut keybuf = [0u8; 64];
+								pbkdf2::derive(
+									pbkdf2::Algorithm::from(algo),
+									unsafe { core::num::NonZeroU32::new_unchecked(iter) },
+									&salt,
+									psw.as_bytes(),
+									&mut keybuf,
+								);
+								keybuf
+							})
+							.await
+							else {
+								sendmsg(&tx, &WsResponse::loginfail { err: "Authentication failed" });
+								continue;
+							};
 							if user.auth.is_empty() {
 								user.auth = BASE64_STANDARD_NO_PAD.encode(&keybuf[..]);
 								true
@@ -2556,7 +2571,7 @@ pub async fn handle_ws(
 						} else {
 							user.auth.is_empty()
 						} {
-							wusers.set_sockid(&u, sockid.get());
+							users.read().await.set_sockid(&u, sockid.get());
 							login_success(&tx, &mut user, &mut client).await;
 						} else {
 							sendmsg(&tx, &WsResponse::loginfail { err: "Authentication failed" });
@@ -2598,15 +2613,14 @@ pub async fn handle_ws(
 																.and_then(|v| v.as_str())
 																.unwrap_or(""),
 														);
-														let mut wusers = users.write().await;
 														if let Some(user) =
-															wusers.load(&*client, &name).await
+															Users::load(users, &*client, &name).await
 														{
 															let mut user = user.lock().await;
 															user.auth = g.clone();
 															login_success(&tx, &mut user, &mut client)
 																.await;
-															wusers.set_sockid(&name, sockid.get());
+															users.read().await.set_sockid(&name, sockid.get());
 														} else {
 															let mut newuser = UserObject {
 																name: name.clone(),
@@ -2620,7 +2634,7 @@ pub async fn handle_ws(
 															};
 															login_success(&tx, &mut newuser, &mut client)
 																.await;
-															wusers.insert(
+															users.write().await.insert(
 																name,
 																sockid.get(),
 																Arc::new(Mutex::new(newuser)),
@@ -2723,7 +2737,7 @@ pub async fn handle_ws(
 					}
 				}
 				UserMessage::librarywant { f, a } => {
-					if let Some(user) = users.write().await.load(&*client, &f).await {
+					if let Some(user) = Users::load(users, &*client, &f).await {
 						let user = user.lock().await;
 						if let Some(userdata) = user.data.get(&a) {
 							let mut gold = userdata.gold;

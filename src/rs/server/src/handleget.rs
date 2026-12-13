@@ -15,6 +15,7 @@ use etg::card;
 
 use crate::etgutil::{decode_code, encode_code};
 use crate::handlews::AsyncUsers;
+use crate::users::Users;
 use crate::{PgPool, svg};
 
 #[derive(Clone, Copy)]
@@ -73,10 +74,20 @@ pub async fn compress_and_cache(
 ) -> CachedResponse {
 	match match encoding {
 		Encoding::br => {
-			mbrotli::Compressor::new(mbrotli::EncoderConfig::new().with_quality(mbrotli::Quality::Q9))
+			let content = resp.content;
+			tokio::task::spawn_blocking(move || {
+				match mbrotli::Compressor::new(
+					mbrotli::EncoderConfig::new().with_quality(mbrotli::Quality::Q9),
+				)
 				.ok()
-				.and_then(|mut encoder| encoder.compress(&resp.content).ok())
-				.ok_or(resp.content)
+				.and_then(|mut encoder| encoder.compress(&content).ok())
+				{
+					Some(compressed) => Ok(compressed),
+					None => Err(content),
+				}
+			})
+			.await
+			.expect("brotli task failed")
 		}
 		Encoding::identity => Ok(resp.content),
 	} {
@@ -220,33 +231,34 @@ async fn handle_get_core(
 	} else {
 		accept.map(|x| x.0).unwrap_or(Encoding::identity)
 	};
-	let invalidate = {
-		let rcache = cache.read().unwrap_or_else(|e| e.into_inner());
-		if let Some(cached) = rcache.get_map(accept).get(path) {
-			if cached
-				.file
-				.as_ref()
-				.and_then(|file| std::fs::metadata(file).ok())
+	let cached = cache.read().unwrap_or_else(|e| e.into_inner()).get_map(accept).get(path).cloned();
+	let invalidate = if let Some(cached) = cached {
+		let modified = if let Some(file) = cached.file.as_ref() {
+			tokio::fs::metadata(file)
+				.await
+				.ok()
 				.and_then(|md| md.modified().ok())
 				.and_then(|md| md.duration_since(SystemTime::UNIX_EPOCH).ok())
 				.map(|md| md.as_secs().saturating_sub(12) > cached.mtime)
 				.unwrap_or(false)
-			{
-				true
-			} else {
-				return if ims
-					.and_then(|ims| SystemTime::from(ims).duration_since(SystemTime::UNIX_EPOCH).ok())
-					.map(|ims| cached.mtime <= ims.as_secs().saturating_add(12))
-					.unwrap_or(false)
-				{
-					response::Builder::new().status(304).body(Bytes::new())
-				} else {
-					cached.response()
-				};
-			}
 		} else {
 			false
+		};
+		if modified {
+			true
+		} else {
+			return if ims
+				.and_then(|ims| SystemTime::from(ims).duration_since(SystemTime::UNIX_EPOCH).ok())
+				.map(|ims| cached.mtime <= ims.as_secs().saturating_add(12))
+				.unwrap_or(false)
+			{
+				response::Builder::new().status(304).body(Bytes::new())
+			} else {
+				cached.response()
+			};
 		}
+	} else {
+		false
 	};
 	if invalidate {
 		cache.write().unwrap_or_else(|e| e.into_inner()).remove(path);
@@ -257,7 +269,7 @@ async fn handle_get_core(
 	{
 		let mut uppath = String::from("../../..");
 		uppath.push_str(&path);
-		if let Ok(md) = std::fs::metadata(&uppath) {
+		if let Ok(md) = tokio::fs::metadata(&uppath).await {
 			let data = tokio::fs::read(&uppath).await.unwrap_or(Vec::new());
 			PlainResponse {
 				kind: ContentType::ImageWebp,
@@ -396,7 +408,7 @@ async fn handle_get_core(
 		let name = &path["/collection/".len()..];
 		let alt = uri.query().unwrap_or("");
 		if let Ok(client) = pgpool.get().await {
-			if let Some(user) = users.write().await.load(&*client, name).await {
+			if let Some(user) = Users::load(users, &*client, name).await {
 				let user = user.lock().await;
 				let Some(userdata) = user.data.get(alt) else {
 					return response::Builder::new().status(404).body(Bytes::new());
