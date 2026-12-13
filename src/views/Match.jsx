@@ -1103,8 +1103,7 @@ export default function Match(props) {
 		idtrack.clear();
 	};
 
-	const gotoResult = () => {
-		const game = pgame();
+	const gotoResult = (game = pgame()) => {
 		if (game.data.arena) {
 			userEmit('modarena', {
 				aname: game.data.arena,
@@ -1243,8 +1242,9 @@ export default function Match(props) {
 			gotoResult();
 		} else if (!resigning()) {
 			setResigning(true);
-		} else if (applyNext({ x: 'resign', c: p1id() }).winner) {
-			gotoResult();
+		} else {
+			const game = applyNext({ x: 'resign', c: p1id() });
+			if (game.winner) gotoResult(game);
 		}
 	};
 

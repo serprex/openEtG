@@ -1,4 +1,4 @@
-import { Repeat, createSignal, onSettled } from 'solid-js';
+import { Repeat, createSignal, flush, onSettled } from 'solid-js';
 
 import { changeMusic, changeSound, musicList } from '../audio.js';
 import Chat from '../Components/Chat.jsx';
@@ -602,6 +602,7 @@ export default function MainMenu(props) {
 												e.target.checked,
 											);
 											if (musicboxTarget()[0] === 'main') {
+												flush();
 												store.loadMusic('main');
 											}
 										}}
