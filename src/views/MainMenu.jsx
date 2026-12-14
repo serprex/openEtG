@@ -10,6 +10,7 @@ import * as store from '../store.jsx';
 import Card from '../Components/Card.jsx';
 import { arenaCost, pveCostReward } from '../userutil.js';
 import parseChat from '../parseChat.js';
+import('./Match.jsx');
 
 const hasflag = store.hasflag;
 const tipjar = [
