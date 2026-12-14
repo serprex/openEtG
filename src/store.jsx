@@ -29,12 +29,51 @@ export const [appState, setAppState] = createStore({
 	islegacy: false,
 	chat: {},
 	muted: {},
+	stale: false,
 });
 
+function reloadForView(err) {
+	try {
+		if (Date.now() - sessionStorage.viewReload < 60000) throw err;
+		sessionStorage.viewReload = Date.now();
+	} catch {
+		throw err;
+	}
+	location.reload();
+	return new Promise(() => {});
+}
+
 export function doNav(view, props = {}) {
+	view = Promise.resolve(view)
+		.then(mod => {
+			if (typeof mod.default !== 'function')
+				throw new TypeError('view failed to load');
+			return mod;
+		})
+		.catch(reloadForView);
 	setAppState(s => {
 		s.nav = { view, props, key: s.nav.key + 1 };
 	});
+}
+
+export function setStale(stale) {
+	setAppState(s => {
+		s.stale = stale;
+	});
+}
+
+export function blockIfStale() {
+	if (!appState.stale) return false;
+	setStale('blocked');
+	chatMsg(
+		'openEtG has been updated. Reload the page to start a match.',
+		'System',
+	);
+	return true;
+}
+
+export function navMatch(props, continuing) {
+	if (continuing || !blockIfStale()) doNav(import('./views/Match.jsx'), props);
 }
 
 export function listen(target, type, fn) {
@@ -46,8 +85,8 @@ export function listen(target, type, fn) {
 	});
 }
 
-export function navGame(game) {
-	if (game) doNav(import('./views/Match.jsx'), { game });
+export function navGame(game, continuing) {
+	if (game) navMatch({ game }, continuing);
 }
 
 export function deckOf(user) {

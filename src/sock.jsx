@@ -168,7 +168,7 @@ const sockEvents = {
 				userEmit('foearena', { lv: data.lv });
 			},
 		});
-		store.doNav(import('./views/Match.jsx'), { game });
+		store.navMatch({ game });
 	},
 	pvpgive(data) {
 		const spectate = !data.data.players.some(
@@ -255,7 +255,26 @@ socket.onmessage = function (msg) {
 	const func = findCmd(data.x);
 	if (func) func.call(this, data);
 };
+const entryRe = /<script type="module"[^>]* src="([^"]+)"/;
+const entry = document
+	.querySelector('script[type="module"][src]')
+	?.getAttribute('src');
+function checkUpdate() {
+	if (!entry || store.appState.stale) return;
+	fetch(location.pathname, { cache: 'no-store' })
+		.then(res => (res.ok ? res.text() : ''))
+		.then(html => {
+			const latest = html.match(entryRe)?.[1];
+			if (latest && latest !== entry && !store.appState.stale)
+				store.setStale('new');
+		})
+		.catch(() => {});
+}
+document.addEventListener('visibilitychange', () => {
+	if (document.visibilityState === 'visible') checkUpdate();
+});
 socket.onopen = function () {
+	checkUpdate();
 	attempts = 0;
 	if (attemptTimeout) {
 		clearTimeout(attemptTimeout);

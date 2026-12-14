@@ -35,7 +35,7 @@ function RenderInfo(props) {
 			]),
 		});
 		if (testPrecog()) game.enable_player_precog(game.userId(props.name));
-		store.doNav(import('./Match.jsx'), { game });
+		store.navMatch({ game });
 	};
 	const card =
 		props.info.card &&

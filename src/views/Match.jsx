@@ -27,6 +27,8 @@ import { mkQuestAi } from '../Quest.js';
 import enums from '../enum.json' with { type: 'json' };
 import { Kind, Phase, Sfx } from '../rs/pkg/etg.js';
 import AiWorker from '../AiWorker.js';
+const Result = import('./Result.jsx');
+const VanillaResult = import('../vanilla/views/Result.jsx');
 
 const Chroma = 0;
 const Entropy = 1;
@@ -1118,6 +1120,7 @@ export default function Match(props) {
 						mkQuestAi(game.data.quest.autonext, qdata =>
 							addNoHealData(game, qdata),
 						),
+						true,
 					);
 					return;
 				} else if (!store.appState.user.quests[game.data.quest.key]) {
@@ -1130,6 +1133,7 @@ export default function Match(props) {
 				if (endurance !== undefined && endurance > 0) {
 					store.navGame(
 						mkAi(game.data.level, true, gdata => addNoHealData(game, gdata)),
+						true,
 					);
 					return;
 				} else {
@@ -1144,14 +1148,14 @@ export default function Match(props) {
 			}
 		}
 		if (game.Cards.cardSet === 'Open') {
-			store.doNav(import('./Result.jsx'), {
+			store.doNav(Result, {
 				game,
 				streakback,
 				hardcoreback,
 				hardcorebound,
 			});
 		} else {
-			store.doNav(import('../vanilla/views/Result.jsx'), { game });
+			store.doNav(VanillaResult, { game });
 		}
 	};
 
