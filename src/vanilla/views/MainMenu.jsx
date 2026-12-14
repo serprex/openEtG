@@ -8,6 +8,7 @@ import Cards from '../Cards.js';
 import { userEmit, sendChallenge } from '../../sock.jsx';
 import { deckgen_ai4, original_oracle } from '../../rs/pkg/etg.js';
 import { deckgenAi4, aiNames } from '../../deckgen.js';
+import('../../views/Match.jsx');
 
 export function parseDeck(dcode) {
 	dcode = dcode.trim();
