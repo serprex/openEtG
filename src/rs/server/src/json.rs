@@ -300,6 +300,9 @@ pub enum UserMessage {
 	},
 	who,
 	bzread,
+	rules {
+		v: String,
+	},
 }
 
 #[derive(Serialize, Clone)]

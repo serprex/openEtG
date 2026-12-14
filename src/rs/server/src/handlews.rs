@@ -71,10 +71,54 @@ pub struct Sock {
 	pub tx: WsSender,
 	pub afk: bool,
 	pub hide: bool,
+	pub rules: String,
 }
 
 pub type AsyncUsers = RwLock<Users>;
 pub type AsyncSocks = RwLock<HashMap<NonZeroUsize, Sock>>;
+
+const STALE_RULES: &str = "openEtG has been updated. Reload the page to start a match.";
+
+async fn rules_mismatch<'a>(
+	names: impl IntoIterator<Item = &'a str>,
+	users: &AsyncUsers,
+	socks: &AsyncSocks,
+) -> Vec<(&'a str, Option<WsSender>)> {
+	let rusers = users.read().await;
+	let rsocks = socks.read().await;
+	let players: Vec<(&str, &str, Option<&Sock>)> = names
+		.into_iter()
+		.map(|name| {
+			let sock = rusers.get_sockid(name).and_then(|sockid| rsocks.get(&sockid));
+			(name, sock.map_or("", |sock| sock.rules.as_str()), sock)
+		})
+		.collect();
+	if players.iter().all(|&(_, rules, _)| !rules.is_empty() && rules == players[0].1) {
+		return Vec::new();
+	}
+	players
+		.into_iter()
+		.filter(|&(_, rules, _)| rules != etg::generated::RULES_HASH)
+		.map(|(name, _, sock)| (name, sock.map(|sock| sock.tx.clone())))
+		.collect()
+}
+
+fn notify_mismatch(tx: &WsSender, u: &str, mismatch: &[(&str, Option<WsSender>)]) {
+	for (name, stx) in mismatch.iter() {
+		if let Some(stx) = stx {
+			sendmsg(stx, &WsResponse::chat { mode: 1, msg: STALE_RULES });
+		}
+		if *name != u {
+			sendmsg(
+				tx,
+				&WsResponse::chat {
+					mode: 1,
+					msg: &format!("{} needs to reload openEtG before playing", name),
+				},
+			);
+		}
+	}
+}
 
 fn sendmsg<T>(tx: &WsSender, val: &T)
 where
@@ -295,7 +339,10 @@ pub async fn handle_ws(
 		}
 	});
 
-	socks.write().await.insert(sockid, Sock { tx: tx.clone(), afk: false, hide: false });
+	socks
+		.write()
+		.await
+		.insert(sockid, Sock { tx: tx.clone(), afk: false, hide: false, rules: String::new() });
 
 	'msgloop: while let Some(Ok(result)) = user_ws_rx.next().await {
 		let Message::Text(msg) = result else { continue };
@@ -1008,6 +1055,11 @@ pub async fn handle_ws(
 														pending_request_maybe
 													{
 														let gameid: i64 = pending_request.get(0);
+														let mismatch = rules_mismatch([u.as_str(), f.as_str()], users, socks).await;
+														if !mismatch.is_empty() {
+															notify_mismatch(&tx, &u, &mismatch);
+															continue;
+														}
 														if trx.execute("update match_request set accepted = true where game_id = $1 and user_id = $2", &[&gameid, &userid]).await.is_ok() {
 															let Json(mut gamedata) = pending_request.get::<usize, Json<GamesData>>(1);
 															gamedata.seed = rand::rng().random();
@@ -1122,6 +1174,12 @@ pub async fn handle_ws(
 								});
 								continue;
 							}
+							let playernames = names.iter().filter(|name| players.iter().any(|pl| &pl.user == *name));
+							let mismatch = rules_mismatch(playernames.map(String::as_str), users, socks).await;
+							if !mismatch.is_empty() {
+								notify_mismatch(&tx, &u, &mismatch);
+								continue;
+							}
 							let mut userids = Vec::with_capacity(lobbyusers.len());
 							let mut decks: HashMap<&str, String> = HashMap::new();
 							for (name, nuser) in names.iter().zip(lobbyusers.iter()) {
@@ -1232,6 +1290,15 @@ pub async fn handle_ws(
 									mode: 1,
 									msg: "Waiting for lobby to accept",
 								});
+								continue;
+							}
+							let playernames = urows
+								.iter()
+								.map(|row| row.get::<usize, &str>(0))
+								.filter(|name| gamedata.players.iter().any(|pl| pl.user == *name));
+							let mismatch = rules_mismatch(playernames, users, socks).await;
+							if !mismatch.is_empty() {
+								notify_mismatch(&tx, &u, &mismatch);
 								continue;
 							}
 							let Ok(pvpgive) = serde_json::to_string(&WsResponse::pvpgive {
@@ -2807,6 +2874,11 @@ pub async fn handle_ws(
 						}
 					}
 					sendmsg(&tx, &WsResponse::bzread { bz: &bz });
+				}
+				UserMessage::rules { v } => {
+					if let Some(sock) = socks.write().await.get_mut(&sockid) {
+						sock.rules = v;
+					}
 				}
 				UserMessage::chatus { hide, afk } => {
 					if let Some(sock) = socks.write().await.get_mut(&sockid) {
