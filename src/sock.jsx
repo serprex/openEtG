@@ -276,6 +276,7 @@ document.addEventListener('visibilitychange', () => {
 	if (document.visibilityState === 'visible') checkUpdate();
 });
 socket.onopen = function () {
+	if (entry) this.send(JSON.stringify({ x: 'build', v: entry }));
 	checkUpdate();
 	attempts = 0;
 	if (attemptTimeout) {

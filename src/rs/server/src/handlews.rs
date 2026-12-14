@@ -71,10 +71,45 @@ pub struct Sock {
 	pub tx: WsSender,
 	pub afk: bool,
 	pub hide: bool,
+	pub build: String,
 }
 
 pub type AsyncUsers = RwLock<Users>;
 pub type AsyncSocks = RwLock<HashMap<NonZeroUsize, Sock>>;
+
+const STALE_BUILD: &str = "openEtG has been updated. Reload the page to start a match.";
+
+async fn current_builds() -> Vec<String> {
+	let mut builds = Vec::new();
+	for page in ["../../../bundle/index.html", "../../../bundle/kong.html"] {
+		let Ok(html) = tokio::fs::read_to_string(page).await else { continue };
+		let Some(script) = html.find("<script type=\"module\"").map(|idx| &html[idx..]) else { continue };
+		let Some(src) = script.find(" src=\"").map(|idx| &script[idx + 6..]) else { continue };
+		if let Some(end) = src.find('"') {
+			builds.push(String::from(&src[..end]));
+		}
+	}
+	builds
+}
+
+async fn find_stale<'a>(
+	names: impl IntoIterator<Item = &'a str>,
+	users: &AsyncUsers,
+	socks: &AsyncSocks,
+) -> Option<&'a str> {
+	let builds = current_builds().await;
+	if builds.is_empty() {
+		return None;
+	}
+	let rusers = users.read().await;
+	let rsocks = socks.read().await;
+	names.into_iter().find(|name| {
+		rusers
+			.get_sockid(name)
+			.and_then(|sockid| rsocks.get(&sockid))
+			.map_or(true, |sock| !builds.contains(&sock.build))
+	})
+}
 
 fn sendmsg<T>(tx: &WsSender, val: &T)
 where
@@ -295,7 +330,10 @@ pub async fn handle_ws(
 		}
 	});
 
-	socks.write().await.insert(sockid, Sock { tx: tx.clone(), afk: false, hide: false });
+	socks
+		.write()
+		.await
+		.insert(sockid, Sock { tx: tx.clone(), afk: false, hide: false, build: String::new() });
 
 	'msgloop: while let Some(Ok(result)) = user_ws_rx.next().await {
 		let Message::Text(msg) = result else { continue };
@@ -971,6 +1009,10 @@ pub async fn handle_ws(
 							deckcheck,
 						} => {
 							if u != f {
+								if find_stale([u.as_str()], users, socks).await.is_some() {
+									sendmsg(&tx, &WsResponse::chat { mode: 1, msg: STALE_BUILD });
+									continue;
+								}
 								let deck = {
 									let user = user.lock().await;
 									match &set[..] {
@@ -1008,6 +1050,14 @@ pub async fn handle_ws(
 														pending_request_maybe
 													{
 														let gameid: i64 = pending_request.get(0);
+														if find_stale([f.as_str()], users, socks).await.is_some() {
+															sendmsg(&tx, &WsResponse::chat {
+																mode: 1,
+																msg: &format!("{} needs to reload openEtG before you can duel", f),
+															});
+															sendmsg(&foesock, &WsResponse::chat { mode: 1, msg: STALE_BUILD });
+															continue;
+														}
 														if trx.execute("update match_request set accepted = true where game_id = $1 and user_id = $2", &[&gameid, &userid]).await.is_ok() {
 															let Json(mut gamedata) = pending_request.get::<usize, Json<GamesData>>(1);
 															gamedata.seed = rand::rng().random();
@@ -1122,6 +1172,18 @@ pub async fn handle_ws(
 								});
 								continue;
 							}
+							let playernames = names.iter().filter(|name| players.iter().any(|pl| &pl.user == *name));
+							if let Some(stale) = find_stale(playernames.map(String::as_str), users, socks).await {
+								if stale == u {
+									sendmsg(&tx, &WsResponse::chat { mode: 1, msg: STALE_BUILD });
+								} else {
+									sendmsg(&tx, &WsResponse::chat {
+										mode: 1,
+										msg: &format!("{} needs to reload openEtG before playing", stale),
+									});
+								}
+								continue;
+							}
 							let mut userids = Vec::with_capacity(lobbyusers.len());
 							let mut decks: HashMap<&str, String> = HashMap::new();
 							for (name, nuser) in names.iter().zip(lobbyusers.iter()) {
@@ -1192,6 +1254,10 @@ pub async fn handle_ws(
 							}
 						}
 						AuthMessage::lobbyaccept { id } => {
+							if find_stale([u.as_str()], users, socks).await.is_some() {
+								sendmsg(&tx, &WsResponse::chat { mode: 1, msg: STALE_BUILD });
+								continue;
+							}
 							let Ok(trx) = client.transaction().await else { continue };
 							let accepted = trx.execute(
 								"update match_request set accepted = true where game_id = $1 and user_id = $2 and not accepted",
@@ -1231,6 +1297,17 @@ pub async fn handle_ws(
 								sendmsg(&tx, &WsResponse::chat {
 									mode: 1,
 									msg: "Waiting for lobby to accept",
+								});
+								continue;
+							}
+							let playernames = urows
+								.iter()
+								.map(|row| row.get::<usize, &str>(0))
+								.filter(|name| gamedata.players.iter().any(|pl| pl.user == *name));
+							if let Some(stale) = find_stale(playernames, users, socks).await {
+								sendmsg(&tx, &WsResponse::chat {
+									mode: 1,
+									msg: &format!("{} needs to reload openEtG before playing", stale),
 								});
 								continue;
 							}
@@ -2807,6 +2884,11 @@ pub async fn handle_ws(
 						}
 					}
 					sendmsg(&tx, &WsResponse::bzread { bz: &bz });
+				}
+				UserMessage::build { v } => {
+					if let Some(sock) = socks.write().await.get_mut(&sockid) {
+						sock.build = v;
+					}
 				}
 				UserMessage::chatus { hide, afk } => {
 					if let Some(sock) = socks.write().await.get_mut(&sockid) {
