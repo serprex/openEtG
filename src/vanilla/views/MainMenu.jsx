@@ -128,7 +128,7 @@ export default function OriginalMainMenu() {
 				},
 			]),
 		});
-		store.doNav(import('../../views/Match.jsx'), { game });
+		store.navMatch({ game });
 	};
 
 	return (

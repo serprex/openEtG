@@ -335,11 +335,12 @@ export default function Challenge(props) {
 		};
 		shuffle(gameData.players);
 		const game = new Game(gameData);
-		store.doNav(import('./Match.jsx'), { game });
+		store.navMatch({ game });
 	};
 
 	const startClick = () => {
 		if (!isMultiplayer()) return aiClick();
+		if (store.blockIfStale()) return;
 		const deck = groups()[0][0].deck || mydeck();
 		if (etgutil.decklength(deck) < 9) {
 			store.doNav(import('./DeckEditor.jsx'));

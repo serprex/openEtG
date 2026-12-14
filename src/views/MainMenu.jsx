@@ -173,7 +173,7 @@ export default function MainMenu(props) {
 				store.chatMsg('Invalid deck', 'System');
 			} else if (store.appState.user.gold < cost) {
 				store.requiresGold(cost);
-			} else {
+			} else if (!store.blockIfStale()) {
 				sock.userEmit('foearena', { lv: i });
 				e.target.style.display = 'none';
 			}
