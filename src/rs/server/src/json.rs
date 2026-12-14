@@ -300,7 +300,7 @@ pub enum UserMessage {
 	},
 	who,
 	bzread,
-	build {
+	rules {
 		v: String,
 	},
 }

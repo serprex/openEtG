@@ -1,6 +1,7 @@
 import { onSettled } from 'solid-js';
 
 import config from '../wsconfig.json' with { type: 'json' };
+import enums from './enum.json' with { type: 'json' };
 
 import Cards from './Cards.js';
 import { decodedeck, fromTrueMark } from './etgutil.js';
@@ -276,7 +277,7 @@ document.addEventListener('visibilitychange', () => {
 	if (document.visibilityState === 'visible') checkUpdate();
 });
 socket.onopen = function () {
-	if (entry) this.send(JSON.stringify({ x: 'build', v: entry }));
+	this.send(JSON.stringify({ x: 'rules', v: enums.RulesHash }));
 	checkUpdate();
 	attempts = 0;
 	if (attemptTimeout) {

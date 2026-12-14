@@ -12,7 +12,18 @@ struct Enums {
 	FlagId: BTreeMap<String, u16>,
 	Fx: BTreeMap<u16, String>,
 	StatId: BTreeMap<String, u16>,
+	RulesHash: String,
 }
+
+const RULES_SOURCES: [&str; 7] = [
+	"../cards.csv",
+	"../vanilla/cards.csv",
+	"src/card.rs",
+	"src/etg.rs",
+	"src/game.rs",
+	"src/rng.rs",
+	"src/skill.rs",
+];
 
 fn subsource<'a, 'b>(source: &'a str, prefix: &'b str) -> &'a str {
 	let prefixidx = source.find(prefix).expect("failed to find prefix");
@@ -302,17 +313,21 @@ fn process_cards(
 }
 
 fn main() {
-	println!("cargo:rerun-if-changed=../cards.csv");
-	println!("cargo:rerun-if-changed=../vanilla/cards.csv");
-	println!("cargo:rerun-if-changed=./src/game.rs");
-	println!("cargo:rerun-if-changed=./src/skill.rs");
+	let mut rules_hash: u64 = 0xcbf29ce484222325;
+	for path in RULES_SOURCES {
+		println!("cargo:rerun-if-changed={}", path);
+		for &byte in fs::read(path).expect("failed to read rules source").iter() {
+			rules_hash = (rules_hash ^ byte as u64).wrapping_mul(0x100000001b3);
+		}
+	}
 
 	let gamers = fs::read_to_string("src/game.rs").expect("failed to read game.rs");
 
-	let mut enums = Enums::default();
+	let mut enums = Enums { RulesHash: format!("{:016x}", rules_hash), ..Default::default() };
 	let mut source = String::from(
 		"#![no_std]\n#![allow(non_upper_case_globals)]\nuse crate::card::{Card,CardSet,Cards};use crate::game::{Flag,Fx,Kind,Stat};use crate::skill::{Event,Skill};\n",
 	);
+	write!(source, "pub const RULES_HASH:&str=\"{}\";\n", enums.RulesHash).ok();
 
 	source.push_str("pub fn id_stat(s:Stat)->i32{match s{\n");
 	let gamestat = subsource(&gamers, "pub enum Stat {\n");
