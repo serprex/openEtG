@@ -307,7 +307,9 @@ async fn handle_get_core(
 	} else if path.starts_with("/assets/") {
 		let mut uppath = String::from("../../..");
 		uppath.push_str(&path);
-		let data = tokio::fs::read(&uppath).await.unwrap_or(Vec::new());
+		let Ok(data) = tokio::fs::read(&uppath).await else {
+			return response::Builder::new().status(404).body(Bytes::new());
+		};
 		let mtime = tokio::fs::metadata(&uppath).await.ok().and_then(|md| md.modified().ok());
 		PlainResponse {
 			kind: if path.ends_with(".css") { ContentType::TextCss } else { ContentType::ImageWebp },
@@ -319,7 +321,9 @@ async fn handle_get_core(
 	} else if path.starts_with("/sound/") {
 		let mut uppath = String::from("../../..");
 		uppath.push_str(&path);
-		let data = tokio::fs::read(&uppath).await.unwrap_or(Vec::new());
+		let Ok(data) = tokio::fs::read(&uppath).await else {
+			return response::Builder::new().status(404).body(Bytes::new());
+		};
 		let mtime = tokio::fs::metadata(&uppath).await.ok().and_then(|md| md.modified().ok());
 		PlainResponse {
 			kind: ContentType::ApplicationOpus,
@@ -339,7 +343,9 @@ async fn handle_get_core(
 	{
 		let mut uppath = String::from("../../../bundle");
 		uppath.push_str(&path);
-		let data = tokio::fs::read(&uppath).await.unwrap_or(Vec::new());
+		let Ok(data) = tokio::fs::read(&uppath).await else {
+			return response::Builder::new().status(404).body(Bytes::new());
+		};
 		let cache =
 			if path.starts_with("/hash/") { CacheControl::Immutable } else { CacheControl::NoCache };
 		let mtime = if matches!(cache, CacheControl::Immutable) {
