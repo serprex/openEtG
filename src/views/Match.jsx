@@ -1147,6 +1147,7 @@ export default function Match(props) {
 				}
 			}
 		}
+		if (store.appState.stale === 'dismissed') store.setStale('new');
 		if (game.Cards.cardSet === 'Open') {
 			store.doNav(Result, {
 				game,

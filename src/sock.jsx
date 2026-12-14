@@ -183,7 +183,9 @@ const sockEvents = {
 		store.chat(() => (
 			<div
 				style="cursor:pointer;color:#69f"
-				onClick={() => userEmit('lobbyaccept', { id: data.id })}>
+				onClick={() => {
+					if (!store.blockIfStale()) userEmit('lobbyaccept', { id: data.id });
+				}}>
 				{`${data.f} invites you to ${data.spectate ? 'spectate' : 'join'} a lobby!`}
 			</div>
 		));
@@ -336,6 +338,7 @@ export function userExec(x, data = {}) {
 	store.userCmd(x, data);
 }
 export function sendChallenge(foe, orig = false, deckcheck = true) {
+	if (store.blockIfStale()) return;
 	const deck = orig ? store.appState.user.deck : store.getDeck();
 	if (
 		deckcheck &&
