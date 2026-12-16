@@ -32,7 +32,7 @@ impl Pcg32 {
 		let max = u32::MAX - u32::MAX % n;
 		loop {
 			let r = self.next32();
-			if r <= max {
+			if r < max {
 				return r % n;
 			}
 		}
